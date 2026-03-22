@@ -2,7 +2,8 @@ from typing import Any, Mapping, Sequence, Union
 
 import jax
 
-PRNGKey = jax.random.KeyArray
+# PRNGKey = jax.random.KeyArray
+PRNGKey = jax.random.PRNGKey
 PyTree = Union[jax.typing.ArrayLike, Mapping[str, "PyTree"]]
 Config = Union[Any, Mapping[str, "Config"]]
 Params = Mapping[str, PyTree]
