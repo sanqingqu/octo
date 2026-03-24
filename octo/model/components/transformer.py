@@ -140,6 +140,7 @@ class Encoder1DBlock(nn.Module):
     dtype: Dtype = jnp.float32
     dropout_rate: float = 0.1
     attention_dropout_rate: float = 0.1
+    sow_this_layer: bool = True
 
     @nn.compact
     def __call__(self, inputs, attention_mask, *, deterministic):
@@ -163,7 +164,7 @@ class Encoder1DBlock(nn.Module):
             deterministic=deterministic,
             dropout_rate=self.attention_dropout_rate,
             num_heads=self.num_heads,
-        )(x, x, mask=attention_mask)
+        )(x, x, mask=attention_mask, sow_weights=self.sow_this_layer)
         x = nn.Dropout(rate=self.dropout_rate)(x, deterministic=deterministic)
         x = x + inputs
 
@@ -195,12 +196,14 @@ class Transformer(nn.Module):
     add_position_embedding: bool = False
 
     @nn.compact
-    def __call__(self, x, attention_mask, *, train):
+    def __call__(self, x, attention_mask, *, train, sow_layers=None):
         """Applies Transformer model on the inputs.
 
         Args:
           x: Inputs to the layer.
           train: Set to `True` when training.
+          sow_layers: Optional tuple/set of layer indices for which to sow
+              attention weights. None means sow all layers (backward compatible).
 
         Returns:
           output of a transformer encoder.
@@ -216,12 +219,14 @@ class Transformer(nn.Module):
 
         # Input Encoder
         for lyr in range(self.num_layers):
+            should_sow = sow_layers is None or lyr in sow_layers
             x = Encoder1DBlock(
                 mlp_dim=self.mlp_dim,
                 dropout_rate=self.dropout_rate,
                 attention_dropout_rate=self.attention_dropout_rate,
                 name=f"encoderblock_{lyr}",
                 num_heads=self.num_attention_heads,
+                sow_this_layer=should_sow,
             )(x, attention_mask, deterministic=not train)
         encoded = nn.LayerNorm(name="encoder_norm")(x)
 

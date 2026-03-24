@@ -91,6 +91,7 @@ class OctoTransformer(nn.Module):
         readouts: Optional[Sequence[str]] = None,
         train: bool = False,
         verbose: bool = False,
+        sow_layers=None,
     ) -> Dict[str, TokenGroup]:
         """
         Args:
@@ -251,6 +252,7 @@ class OctoTransformer(nn.Module):
             all_timestep_groups,
             train=train,
             verbose=verbose,
+            sow_layers=sow_layers,
         )
         outputs = {}
         outputs.update(
