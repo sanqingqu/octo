@@ -134,6 +134,7 @@ class BlockTransformer(nn.Module):
         train: bool,
         verbose: bool = False,
         sow_layers=None,
+        use_callback: bool = False,
     ) -> Tuple[Sequence[PrefixGroup], Sequence[TimestepGroup]]:
         """
         Args:
@@ -178,7 +179,8 @@ class BlockTransformer(nn.Module):
 
         # Run transformer
         output = Transformer(**self.transformer_kwargs)(
-            input_tokens, attention_mask, train=train, sow_layers=sow_layers
+            input_tokens, attention_mask, train=train,
+            sow_layers=sow_layers, use_callback=use_callback,
         )
 
         # Split output into prefix and timestep groups

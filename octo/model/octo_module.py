@@ -92,6 +92,8 @@ class OctoTransformer(nn.Module):
         train: bool = False,
         verbose: bool = False,
         sow_layers=None,
+        use_callback: bool = False,
+        visual_token_mask: Optional[jax.Array] = None,
     ) -> Dict[str, TokenGroup]:
         """
         Args:
@@ -202,6 +204,12 @@ class OctoTransformer(nn.Module):
             # Update mask to account for which timesteps are padding
             obs_pad_mask = jnp.logical_and(pad_mask[:, :, None], tokenizer_output.mask)
 
+            # Apply visual token mask if provided (for attention-guided CFG)
+            # visual_token_mask shape: (batch, n_visual_tokens), 1=keep, 0=mask
+            # Applies to the primary image observation group (obs_primary, obs_image_primary, etc.)
+            if visual_token_mask is not None and group_name.startswith("obs_") and "wrist" not in group_name:
+                obs_pad_mask = obs_pad_mask * visual_token_mask[:, None, :]
+
             all_timestep_groups.append(
                 TimestepGroup(
                     tokens=obs_tokens,
@@ -253,6 +261,7 @@ class OctoTransformer(nn.Module):
             train=train,
             verbose=verbose,
             sow_layers=sow_layers,
+            use_callback=use_callback,
         )
         outputs = {}
         outputs.update(

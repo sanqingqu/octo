@@ -129,7 +129,8 @@ class OctoModel:
 
     @partial(jax.jit, static_argnames=("train",))
     def run_transformer(
-        self, observations: Data, tasks: Data, pad_mask: ArrayLike, train: bool = False
+        self, observations: Data, tasks: Data, pad_mask: ArrayLike,
+        train: bool = False, visual_token_mask=None,
     ):
         """Runs the transformer, but does shape checking on the inputs.
 
@@ -140,6 +141,8 @@ class OctoModel:
                 Shape must be consistent with self.example_batch["task"]
             pad_mask: (batch_size, window_size) Boolean mask that is False when the timestep corresponds to padding
             train: whether to run in train mode
+            visual_token_mask: optional (batch_size, n_visual_tokens) mask for attention-guided CFG.
+                1=keep, 0=mask. When provided, masked visual tokens become invisible via padding mask.
         """
         _verify_shapes(
             observations,
@@ -155,6 +158,7 @@ class OctoModel:
             tasks,
             pad_mask,
             train=train,
+            visual_token_mask=visual_token_mask,
             method="octo_transformer",
         )
 

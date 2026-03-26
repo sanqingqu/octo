@@ -1,12 +1,67 @@
 # adapted from https://github.com/google-research/vision_transformer/blob/main/vit_jax/models_vit.py
+from functools import partial
 from typing import Callable, Optional
 
 import flax.linen as nn
 import jax
 import jax.numpy as jnp
+import numpy as np
 
 from octo.model.components.base import TokenGroup
 from octo.utils.typing import Dtype, PRNGKey, Shape, Union
+
+
+# ---------------------------------------------------------------------------
+# Callback-based attention weight capture (avoids Flax mutable overhead)
+# ---------------------------------------------------------------------------
+
+# Global buffer for attention weights captured via jax.debug.callback.
+# Keyed by layer index. Cleared before each forward pass.
+ATTN_WEIGHT_BUFFER: dict[int, np.ndarray] = {}
+
+
+def _attn_capture_callback(layer_idx, attn_weights):
+    """Python callback executed during JIT to copy attention weights to host."""
+    ATTN_WEIGHT_BUFFER[int(layer_idx)] = np.asarray(attn_weights)
+
+
+def dot_product_attention_with_capture(
+    query,
+    key,
+    value,
+    bias=None,
+    mask=None,
+    broadcast_dropout=True,
+    dropout_rng=None,
+    dropout_rate=0.0,
+    deterministic=False,
+    dtype=None,
+    precision=None,
+    module=None,  # accepted but unused (we use callback instead of sow)
+    _capture_layer_idx=-1,
+):
+    """Drop-in replacement for nn.dot_product_attention that captures weights via callback.
+
+    When _capture_layer_idx >= 0, uses jax.debug.callback to copy attention weights
+    to ATTN_WEIGHT_BUFFER[layer_idx] without using Flax's mutable/sow mechanism.
+    This preserves full JIT optimization.
+    """
+    # Compute attention weights (same as Flax internals)
+    attn_weights = nn.dot_product_attention_weights(
+        query, key, bias, mask,
+        broadcast_dropout, dropout_rng, dropout_rate,
+        deterministic, dtype, precision,
+        module=None,  # Never sow — we use callback instead
+    )
+
+    # Capture via callback (lightweight, doesn't affect XLA optimization)
+    if _capture_layer_idx >= 0:
+        jax.debug.callback(_attn_capture_callback, _capture_layer_idx, attn_weights)
+
+    # Standard weighted sum over values
+    return jnp.einsum(
+        '...hqk,...khd->...qhd', attn_weights, value, precision=precision
+    )
 
 
 class AddPositionEmbs(nn.Module):
@@ -141,6 +196,7 @@ class Encoder1DBlock(nn.Module):
     dropout_rate: float = 0.1
     attention_dropout_rate: float = 0.1
     sow_this_layer: bool = True
+    capture_layer_idx: int = -1  # >= 0 enables callback-based capture for this layer
 
     @nn.compact
     def __call__(self, inputs, attention_mask, *, deterministic):
@@ -157,6 +213,18 @@ class Encoder1DBlock(nn.Module):
         # Attention block.
         assert inputs.ndim == 3, f"Expected (batch, seq, hidden) got {inputs.shape}"
         x = nn.LayerNorm(dtype=self.dtype)(inputs)
+
+        # Choose attention function: callback-based capture or default
+        if self.capture_layer_idx >= 0:
+            attn_fn = partial(
+                dot_product_attention_with_capture,
+                _capture_layer_idx=self.capture_layer_idx,
+            )
+            use_sow = False
+        else:
+            attn_fn = nn.dot_product_attention
+            use_sow = self.sow_this_layer
+
         x = nn.MultiHeadDotProductAttention(
             dtype=self.dtype,
             kernel_init=nn.initializers.xavier_uniform(),
@@ -164,7 +232,8 @@ class Encoder1DBlock(nn.Module):
             deterministic=deterministic,
             dropout_rate=self.attention_dropout_rate,
             num_heads=self.num_heads,
-        )(x, x, mask=attention_mask, sow_weights=self.sow_this_layer)
+            attention_fn=attn_fn,
+        )(x, x, mask=attention_mask, sow_weights=use_sow)
         x = nn.Dropout(rate=self.dropout_rate)(x, deterministic=deterministic)
         x = x + inputs
 
@@ -196,14 +265,16 @@ class Transformer(nn.Module):
     add_position_embedding: bool = False
 
     @nn.compact
-    def __call__(self, x, attention_mask, *, train, sow_layers=None):
+    def __call__(self, x, attention_mask, *, train, sow_layers=None, use_callback=False):
         """Applies Transformer model on the inputs.
 
         Args:
           x: Inputs to the layer.
           train: Set to `True` when training.
-          sow_layers: Optional tuple/set of layer indices for which to sow
-              attention weights. None means sow all layers (backward compatible).
+          sow_layers: Optional tuple/set of layer indices for which to capture
+              attention weights. None means all layers (backward compatible with sow).
+          use_callback: If True, use jax.debug.callback instead of Flax sow
+              (faster under JIT, writes to ATTN_WEIGHT_BUFFER).
 
         Returns:
           output of a transformer encoder.
@@ -219,7 +290,19 @@ class Transformer(nn.Module):
 
         # Input Encoder
         for lyr in range(self.num_layers):
-            should_sow = sow_layers is None or lyr in sow_layers
+            should_capture = sow_layers is not None and lyr in sow_layers
+            if use_callback and should_capture:
+                # Callback path: fast, no mutable needed
+                capture_idx = lyr
+                should_sow = False
+            elif not use_callback and (sow_layers is None or lyr in sow_layers):
+                # Legacy sow path: backward compatible
+                capture_idx = -1
+                should_sow = True
+            else:
+                capture_idx = -1
+                should_sow = False
+
             x = Encoder1DBlock(
                 mlp_dim=self.mlp_dim,
                 dropout_rate=self.dropout_rate,
@@ -227,6 +310,7 @@ class Transformer(nn.Module):
                 name=f"encoderblock_{lyr}",
                 num_heads=self.num_attention_heads,
                 sow_this_layer=should_sow,
+                capture_layer_idx=capture_idx,
             )(x, attention_mask, deterministic=not train)
         encoded = nn.LayerNorm(name="encoder_norm")(x)
 
