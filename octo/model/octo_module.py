@@ -205,10 +205,11 @@ class OctoTransformer(nn.Module):
             obs_pad_mask = jnp.logical_and(pad_mask[:, :, None], tokenizer_output.mask)
 
             # Apply visual token mask if provided (for attention-guided CFG)
-            # visual_token_mask shape: (batch, n_visual_tokens), 1=keep, 0=mask
-            # Applies to the primary image observation group (obs_primary, obs_image_primary, etc.)
+            # visual_token_mask shape: (batch, horizon, n_visual_tokens), 1=keep, 0=mask
+            # Per-timestep masking: each timestep's visual tokens are masked independently
+            # based on the readout token's attention to that specific timestep.
             if visual_token_mask is not None and group_name.startswith("obs_") and "wrist" not in group_name:
-                obs_pad_mask = obs_pad_mask * visual_token_mask[:, None, :]
+                obs_pad_mask = obs_pad_mask * visual_token_mask
 
             all_timestep_groups.append(
                 TimestepGroup(
